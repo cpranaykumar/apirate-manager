@@ -1,0 +1,13 @@
+# Render Blueprint — deploy the backend/ service from the repo root.
+# In the Render dashboard: New > Blueprint, point it at this repo, apply.
+# Render injects PORT automatically; backend/src/server.js reads it.
+services:
+  - type: web
+    name: apirate-manager-backend
+    runtime: node
+    rootDir: backend
+    buildCommand: npm install --include=dev
+    startCommand: npm start
+    envVars:
+      - key: NODE_ENV
+        value: production

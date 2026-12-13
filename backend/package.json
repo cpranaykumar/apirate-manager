@@ -1,0 +1,20 @@
+{
+  "name": "apirate-manager-backend",
+  "version": "1.0.0",
+  "description": "ApiRate Manager backend: rate-limiting algorithms (fixed window, sliding window counter, token bucket) exposed as a REST API",
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "cors": "^2.8.6",
+    "express": "^5.3.0"
+  }
+}
