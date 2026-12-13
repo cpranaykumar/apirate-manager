@@ -3,7 +3,7 @@ import cors from 'cors';
 import { FixedWindowLimiter } from './algorithms/fixedWindow.js';
 import { SlidingWindowLimiter } from './algorithms/slidingWindow.js';
 import { TokenBucketLimiter } from './algorithms/tokenBucket.js';
-import { runBoundaryBenchmark } from './benchmark.js';
+import { runBoundaryBenchmark, runFullBenchmarkSuite } from './benchmark.js';
 
 const DEFAULT_LIMIT = 20; // matches benchmark.js defaults
 const DEFAULT_WINDOW_MS = 10_000; // 10 seconds
@@ -109,7 +109,7 @@ app.get('/', (_req, res) => {
     ok: true,
     service: 'apirate-manager-backend',
     health: '/api/health',
-    endpoints: ['GET /api/health', 'POST /api/check', 'POST /api/benchmark', 'POST /api/reset'],
+    endpoints: ['GET /api/health', 'POST /api/check', 'POST /api/benchmark', 'GET /api/benchmark/suite', 'POST /api/reset'],
   });
 });
 
@@ -122,7 +122,7 @@ app.get('/api/health', (_req, res) => {
     uptimeSeconds: Math.round(process.uptime()),
     algorithms: ALL_ALGORITHMS,
     defaults: { limit: DEFAULT_LIMIT, windowMs: DEFAULT_WINDOW_MS, windowSeconds: DEFAULT_WINDOW_MS / 1000 },
-    endpoints: ['GET /api/health', 'POST /api/check', 'POST /api/benchmark', 'POST /api/reset'],
+    endpoints: ['GET /api/health', 'POST /api/check', 'POST /api/benchmark', 'GET /api/benchmark/suite', 'POST /api/reset'],
   });
 });
 
@@ -173,6 +173,7 @@ app.post('/api/check', (req, res) => {
           allowed: r.last.allowed,
           remaining: r.last.remaining,
           metric: r.last.metric,
+          details: r.last.details,
           ...(count > 1 ? { allowedCount: r.allowedCount, blockedCount: r.blockedCount, outcomes: r.outcomes } : {}),
         },
       ]),
@@ -218,6 +219,21 @@ app.post('/api/benchmark', (req, res) => {
     res.json({ ok: true, ...runBoundaryBenchmark(limit, windowMs / 1000, totalRequests) });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+/**
+ * GET /api/benchmark/suite
+ * Runs the full multi-scenario benchmark suite (boundary burst, offset sweep,
+ * merchant traffic profiles, throughput & memory scaling, concurrency race demo,
+ * and PDF verification cases).
+ */
+app.get('/api/benchmark/suite', async (_req, res, next) => {
+  try {
+    const suite = await runFullBenchmarkSuite();
+    res.json({ ok: true, ...suite });
+  } catch (err) {
+    next(err);
   }
 });
 

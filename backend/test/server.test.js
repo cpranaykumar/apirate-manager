@@ -61,6 +61,18 @@ describe('API endpoints', () => {
     assert.equal(json.timeline.length, 60);
   });
 
+  it('GET /api/benchmark/suite returns the full multi-scenario suite', async () => {
+    const { status, json } = await request('/api/benchmark/suite');
+    assert.equal(status, 200);
+    assert.equal(json.ok, true);
+    assert.ok(json.boundary);
+    assert.ok(Array.isArray(json.offsetSweep));
+    assert.ok(Array.isArray(json.trafficProfiles));
+    assert.ok(Array.isArray(json.scaleAndMemory));
+    assert.ok(json.concurrencyRace);
+    assert.ok(json.pdfCases);
+  });
+
   it('unknown route is a JSON 404', async () => {
     assert.equal((await request('/api/nope')).status, 404);
   });

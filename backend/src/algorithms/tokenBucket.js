@@ -4,6 +4,13 @@ export class TokenBucketLimiter {
   }
 
   allowRequest(clientId, timestampMs, limit, windowMs) {
+    if (!Number.isFinite(limit) || limit < 1) {
+      throw new Error('limit must be a positive number.');
+    }
+    if (!Number.isFinite(windowMs) || windowMs <= 0) {
+      throw new Error('windowMs must be a positive number.');
+    }
+
     const capacity = limit;
     const refillRatePerMs = limit / windowMs;
     let record = this.clients.get(clientId);
@@ -11,11 +18,13 @@ export class TokenBucketLimiter {
     if (!record) {
       record = {
         tokens: capacity,
-        lastRefill: timestampMs
+        lastRefill: timestampMs,
       };
       this.clients.set(clientId, record);
-    } else {
-      const elapsed = Math.max(0, timestampMs - record.lastRefill);
+    } else if (timestampMs > record.lastRefill) {
+      // Lazy refill: compute elapsed tokens without any background timer.
+      // Only move lastRefill forward so out-of-order timestamps never grant free tokens.
+      const elapsed = timestampMs - record.lastRefill;
       record.tokens = Math.min(capacity, record.tokens + elapsed * refillRatePerMs);
       record.lastRefill = timestampMs;
     }
@@ -25,18 +34,34 @@ export class TokenBucketLimiter {
       return {
         allowed: true,
         remaining: Math.floor(record.tokens),
-        metric: `${record.tokens.toFixed(2)}/${capacity} tokens`
+        metric: `${record.tokens.toFixed(2)}/${capacity} tokens`,
+        details: {
+          tokens: Number(record.tokens.toFixed(4)),
+          capacity,
+          refillRatePerSec: Number((refillRatePerMs * 1000).toFixed(4)),
+          lastRefill: record.lastRefill,
+        },
       };
     }
 
     return {
       allowed: false,
       remaining: 0,
-      metric: `${record.tokens.toFixed(2)}/${capacity} tokens`
+      metric: `${record.tokens.toFixed(2)}/${capacity} tokens`,
+      details: {
+        tokens: Number(record.tokens.toFixed(4)),
+        capacity,
+        refillRatePerSec: Number((refillRatePerMs * 1000).toFixed(4)),
+        lastRefill: record.lastRefill,
+      },
     };
   }
 
-  reset() {
-    this.clients.clear();
+  reset(clientId) {
+    if (clientId === undefined) {
+      this.clients.clear();
+    } else {
+      this.clients.delete(clientId);
+    }
   }
 }
