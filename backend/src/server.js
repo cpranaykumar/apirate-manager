@@ -4,6 +4,15 @@ import { FixedWindowLimiter } from './algorithms/fixedWindow.js';
 import { SlidingWindowLimiter } from './algorithms/slidingWindow.js';
 import { TokenBucketLimiter } from './algorithms/tokenBucket.js';
 import { runBoundaryBenchmark, runFullBenchmarkSuite } from './benchmark.js';
+import { getDemoPersonasWithTokens, signJwt } from './auth/jwt.js';
+import { policyStore, TIERS } from './policies/policyStore.js';
+import {
+  createRateLimiterMiddleware,
+  EXPOSED_RATE_LIMIT_HEADERS,
+  gatewayLimiters,
+  resetGatewayLimiters,
+} from './middleware/rateLimiter.js';
+import { createAiRouter } from './routes/aiRoutes.js';
 
 const DEFAULT_LIMIT = 20; // matches benchmark.js defaults
 const DEFAULT_WINDOW_MS = 10_000; // 10 seconds
@@ -39,6 +48,7 @@ app.use(
     origin: process.env.CORS_ORIGIN
       ? process.env.CORS_ORIGIN.split(',').map((o) => o.trim())
       : true,
+    exposedHeaders: EXPOSED_RATE_LIMIT_HEADERS,
   }),
 );
 app.use(express.json());
@@ -109,7 +119,7 @@ app.get('/', (_req, res) => {
     ok: true,
     service: 'apirate-manager-backend',
     health: '/api/health',
-    endpoints: ['GET /api/health', 'POST /api/check', 'POST /api/benchmark', 'GET /api/benchmark/suite', 'POST /api/reset'],
+    endpoints: ['GET /api/health', 'POST /api/check', 'POST /api/benchmark', 'GET /api/benchmark/suite', 'POST /api/reset', 'GET /v1/auth/personas', 'POST /v1/auth/token', 'GET /v1/admin/policies', 'PUT /v1/admin/policies', 'POST /v1/admin/reset', 'POST /v1/ai/interview-hint', 'POST /v1/ai/mock-interview', 'POST /v1/ai/resume-review'],
   });
 });
 
@@ -122,7 +132,7 @@ app.get('/api/health', (_req, res) => {
     uptimeSeconds: Math.round(process.uptime()),
     algorithms: ALL_ALGORITHMS,
     defaults: { limit: DEFAULT_LIMIT, windowMs: DEFAULT_WINDOW_MS, windowSeconds: DEFAULT_WINDOW_MS / 1000 },
-    endpoints: ['GET /api/health', 'POST /api/check', 'POST /api/benchmark', 'GET /api/benchmark/suite', 'POST /api/reset'],
+    endpoints: ['GET /api/health', 'POST /api/check', 'POST /api/benchmark', 'GET /api/benchmark/suite', 'POST /api/reset', 'GET /v1/auth/personas', 'POST /v1/auth/token', 'GET /v1/admin/policies', 'PUT /v1/admin/policies', 'POST /v1/admin/reset', 'POST /v1/ai/interview-hint', 'POST /v1/ai/mock-interview', 'POST /v1/ai/resume-review'],
   });
 });
 
@@ -264,6 +274,62 @@ app.post('/api/reset', (req, res) => {
   }
 });
 
+// --- PrepPulse AI Gateway v1 Routes ---
+
+app.get('/v1/auth/personas', (_req, res) => {
+  res.json({ ok: true, personas: getDemoPersonasWithTokens() });
+});
+
+app.post('/v1/auth/token', (req, res) => {
+  try {
+    const body = req.body ?? {};
+    const sub = String(body.sub || body.clientId || '').trim();
+    const tier = String(body.tier || 'free').trim();
+    const name = String(body.name || sub || 'Student').trim();
+    const org = String(body.org || 'Self-Paced Learner').trim();
+
+    if (!sub) {
+      return res.status(400).json({ ok: false, error: 'sub (clientId) is required.' });
+    }
+    if (!TIERS.includes(tier)) {
+      return res.status(400).json({ ok: false, error: `tier must be one of: ${TIERS.join(', ')}.` });
+    }
+
+    const token = signJwt({ sub, name, tier, org });
+    res.json({ ok: true, token, claims: { sub, name, tier, org } });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.get('/v1/admin/policies', (_req, res) => {
+  res.json({ ok: true, ...policyStore.getAllPolicies() });
+});
+
+app.put('/v1/admin/policies', (req, res) => {
+  try {
+    const updated = policyStore.updatePolicy(req.body ?? {});
+    res.json({ ok: true, updated, ...policyStore.getAllPolicies() });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/v1/admin/policies/reset', (_req, res) => {
+  res.json({ ok: true, ...policyStore.resetDefaults() });
+});
+
+app.post('/v1/admin/reset', (req, res) => {
+  const { clientId, endpoint } = req.body ?? {};
+  const result = resetGatewayLimiters({
+    clientId: clientId ? String(clientId).trim() : undefined,
+    endpoint: endpoint ? String(endpoint).trim() : undefined,
+  });
+  res.json({ ok: true, ...result });
+});
+
+app.use('/v1/ai', createRateLimiterMiddleware(), createAiRouter());
+
 app.use((_req, res) => res.status(404).json({ ok: false, error: 'Not found' }));
 
 // eslint-disable-next-line no-unused-vars
@@ -274,7 +340,7 @@ app.use((err, _req, res, _next) => {
   res.status(500).json({ ok: false, error: 'Internal server error' });
 });
 
-export { limiters };
+export { limiters, gatewayLimiters, policyStore };
 
 if (process.argv[1] && process.argv[1].endsWith('server.js')) {
   const port = process.env.PORT || 5000;
