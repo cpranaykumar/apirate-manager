@@ -1,16 +1,21 @@
-# React + Vite
+# ApiRate Manager — Frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Minimal React 19 + Vite 8 + Tailwind CSS v4 dashboard for inspecting live rate-limiting behavior across the **PrepPulse AI Gateway** (`/v1/*`) and the **Benchmark Suite** (`/api/benchmark*`).
 
-Currently, two official plugins are available:
+## Views
+- **Gateway:** Switch HS256 JWT personas (`Free`, `Pro`, `Campus`, `No JWT`, or custom), pick an AI endpoint (`Interview Hint`, `Mock Interview`, `Resume Review`), switch active algorithm live, fire real HTTP requests / bursts / boundary attacks, inspect the 6-step Request X-Ray & wire `X-RateLimit-*` headers, and watch live Token Bucket / Sliding Window / Fixed Window gauges.
+- **Policies:** Live Admin Policy Matrix (`PUT /v1/admin/policies`) to edit algorithms, `10s` windows, and per-tier limits without restarting the backend.
+- **Benchmarks:** Interactive 60-request boundary attack scrubber, offset-decay chart, throughput/memory scaling table, and concurrency race comparison (`GET /api/benchmark/suite` & `POST /api/benchmark`).
+- **Simulator & History:** Classic `/api/check` multi-algorithm simulator and searchable gateway request log (click any row to jump back to its X-Ray).
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+## Local Development
 
-## React Compiler
+```bash
+cd frontend
+npm install
+npm run dev      # http://localhost:5173
+npm run build    # production bundle -> dist/
+npm run lint     # ESLint check
+```
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+Set `VITE_API_BASE_URL` if the backend runs on a non-default host (defaults to `http://localhost:5000`).
