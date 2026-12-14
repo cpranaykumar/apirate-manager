@@ -1,5 +1,8 @@
+// In production the Express backend serves this build, so "" = same origin.
+// Override with VITE_API_BASE_URL when the frontend is deployed separately.
 export const API_BASE_URL =
-  import.meta.env.VITE_API_BASE_URL || "http://localhost:5000";
+  import.meta.env.VITE_API_BASE_URL ??
+  (import.meta.env.DEV ? "http://localhost:5000" : "");
 
 const RATE_LIMIT_HEADERS = [
   "x-ratelimit-limit",

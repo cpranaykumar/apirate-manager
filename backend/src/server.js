@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import cors from 'cors';
 import { FixedWindowLimiter } from './algorithms/fixedWindow.js';
@@ -42,6 +45,24 @@ app.use(
   }),
 );
 app.use(express.json());
+
+// Single-service production deploy: when the built frontend exists at
+// frontend/dist (relative to this file: backend/src/server.js), serve it
+// from this same Express app so one service hosts UI + API on one origin.
+// Registered early so GET / serves the UI; express.static falls through on
+// misses, and the fallback skips /api/*, so API routes are unaffected.
+// Skipped automatically when dist is absent (backend-only dev/tests).
+const FRONTEND_DIST_DIR = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../../frontend/dist',
+);
+if (fs.existsSync(path.join(FRONTEND_DIST_DIR, 'index.html'))) {
+  app.use(express.static(FRONTEND_DIST_DIR));
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' || req.path === '/api' || req.path.startsWith('/api/')) return next();
+    return res.sendFile(path.join(FRONTEND_DIST_DIR, 'index.html'));
+  });
+}
 
 function normalizeAlgorithm(raw) {
   if (raw === undefined || raw === null || raw === '') return null;

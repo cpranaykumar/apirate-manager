@@ -1,13 +1,16 @@
-# Render Blueprint — deploy the backend/ service from the repo root.
+# Render Blueprint — single-service deploy: Express serves the API and the
+# built React frontend (frontend/dist) on one origin. No separate static
+# site, no CORS config, no VITE_API_BASE_URL needed.
 # In the Render dashboard: New > Blueprint, point it at this repo, apply.
 # Render injects PORT automatically; backend/src/server.js reads it.
 services:
   - type: web
-    name: apirate-manager-backend
+    name: apirate-manager
     runtime: node
-    rootDir: backend
-    buildCommand: npm install --include=dev
-    startCommand: npm start
+    buildCommand: cd frontend && npm install && npm run build && cd ../backend && npm install --include=dev
+    startCommand: npm --prefix backend start
     envVars:
       - key: NODE_ENV
         value: production
+      - key: NODE_VERSION
+        value: "22"
