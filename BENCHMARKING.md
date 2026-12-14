@@ -18,9 +18,9 @@ cover.
 | :--- | :--- |
 | All benchmark scenarios + CLI | `backend/src/benchmark.js` (single source of truth) |
 | Algorithms under test | `backend/src/algorithms/{fixedWindow,slidingWindow,tokenBucket,slidingWindowLog}.js` |
-| HTTP surface | `POST /api/benchmark`, `GET /api/benchmark/suite` in `backend/src/server.js` |
-| Regression tests | `backend/test/benchmark.test.js`, `backend/test/server.test.js` |
-| Frontend | `frontend/src/components/BenchmarkArena.jsx` calls `GET /api/benchmark/suite` (`fetchBenchmarkSuite`) and `POST /api/benchmark` (`runBenchmark`) |
+| HTTP surface | `POST /api/benchmark`, `GET /api/benchmark/suite`, `GET/POST /api/v1/benchmarks` in `backend/src/server.js` / `backend/src/gateway.js` |
+| Regression tests | `backend/test/benchmark.test.js`, `backend/test/server.test.js`, `backend/test/v1Gateway.test.js` |
+| Frontend | `frontend/src/components/BenchmarksView.jsx` calls `GET / POST /api/v1/benchmarks` |
 
 ## 2. How to run
 
