@@ -3,7 +3,7 @@ export class TokenBucketLimiter {
     this.clients = new Map();
   }
 
-  allowRequest(clientId, timestampMs, limit, windowMs) {
+  allowRequest(clientId, timestampMs, limit, windowMs, options = {}) {
     if (!Number.isFinite(limit) || limit < 1) {
       throw new Error('limit must be a positive number.');
     }
@@ -12,7 +12,11 @@ export class TokenBucketLimiter {
     }
 
     const capacity = limit;
-    const refillRatePerMs = limit / windowMs;
+    const customRate = options?.refillRatePerSec;
+    const refillRatePerMs =
+      Number.isFinite(customRate) && customRate >= 0
+        ? customRate / 1000
+        : limit / windowMs;
     let record = this.clients.get(clientId);
 
     if (!record) {

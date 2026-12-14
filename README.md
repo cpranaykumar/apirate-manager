@@ -1,133 +1,100 @@
-# ApiRate Manager — PrepPulse AI Rate-Limiting Gateway
+# ApiRate Manager — LLM Inference API Gateway & Parallel Rate-Limiter Observatory
 
-An API rate-limiting engine, benchmark suite, and interactive observability dashboard demonstrating **Fixed Window Counter**, **Sliding Window Counter**, and **Token Bucket** algorithms (benchmarked against an exact **Sliding Window Log** reference baseline).
-
-Wrapped in a real-world SaaS scenario — **PrepPulse AI**, an interview-preparation API for students (`free`, `pro`) and universities (`campus`) — where JWT claims identify client tiers, different AI endpoints enforce distinct cost-based quotas, admins tune policies at runtime, and every HTTP response carries standard rate-limit headers plus a 6-step execution trace.
+A strictly monochrome, real-time **LLM Inference API Gateway** (`POST /api/v1/chat/completions`) paired with a **4-Lane Parallel Rate-Limiter Observatory** comparing **Fixed Window Counter**, **Sliding Window Counter**, **Sliding Window Log**, and **Token Bucket** simultaneously against identical request timestamps.
 
 ---
 
-## 1. Problem Statement & Why the Naive Approach Fails
-
-Given a stream of incoming requests from a client, an API gateway must decide in real time whether each request is allowed (`200 OK`) or throttled (`429 Too Many Requests`) under a configured limit (e.g., `20 requests / 10 seconds`).
-
-- **Naive Baseline (Fixed Window Counter):** Resets counters abruptly at discrete window boundaries (`floor(t / windowMs)`). A client sending `limit` requests just before a boundary (`t = 9.5s`) and `limit` requests right after (`t = 10.05s`) gets **`2 × limit` requests admitted inside a single rolling 10-second window** (+100% spike).
-- **Chosen Solution (Sliding Window Counter & Token Bucket):**
-  - **Sliding Window Counter** tracks only two counters (`prevCount`, `currCount`) and weights the previous window by `1 - (elapsedInWindow / windowMs)` to bound rolling bursts at $O(1)$ space.
-  - **Token Bucket** computes continuous lazy refills on each request (`tokens + elapsed × refillRate`) with zero background timers, ideal for burst-tolerant endpoints.
-
----
-
-## 2. Algorithm Comparison, Complexity & Trade-Offs
-
-| Algorithm | Time / Request | Space / Client | Stored State | Key Behavior & Trade-Off |
-| :--- | :---: | :---: | :--- | :--- |
-| **Fixed Window Counter** | $O(1)$ | $O(1)$ | `2` numbers (`windowKey`, `count`) | Simplest, fastest; suffers up to **2× burst spike** at window resets. |
-| **Sliding Window Counter** | $O(1)$ | $O(1)$ | `3` numbers (`windowKey`, `prevCount`, `currCount`) | Smooths boundary bursts (~95%+ accuracy vs exact log) assuming uniform previous-window traffic. |
-| **Token Bucket (Lazy Refill)** | $O(1)$ | $O(1)$ | `2` numbers (`tokens`, `lastRefill`) | Allows controlled bursts up to `capacity` plus steady refill; a full bucket + continuous load can admit up to $2 \times \text{limit} - 1$ inside the opening window. |
-| **Sliding Window Log** *(benchmark baseline)* | $O(1)$ amortized | $O(\text{limit})$ | Up to `limit` timestamps | Exact rolling-window enforcement (`0%` overshoot), but memory grows linearly with `limit` and active client count. |
-
----
-
-## 3. System Architecture
+## 1. System Architecture
 
 ```text
-React Dashboard (frontend/) ── real HTTP + Bearer JWT ──▶ Express Gateway (backend/src/server.js)
+React Observatory (frontend/) ── real HTTP + X-API-Key ──▶ Express Gateway (backend/src/server.js)
                                                                │
    ┌───────────────────────────────────────────────────────────┴───────────────────────────────────┐
    ▼                                                                                               ▼
-/v1/* AI Gateway                                                                        /api/* Classic & Benchmarks
-├─ auth/jwt.js (HS256 sign/verify via node:crypto)                                      ├─ POST /api/check
-├─ policies/policyStore.js (live endpoint × tier matrix)                                ├─ POST /api/benchmark
-├─ middleware/rateLimiter.js (primary + shadow eval, headers, 6-step trace)             ├─ GET  /api/benchmark/suite
-└─ routes/aiRoutes.js (interview-hint, mock-interview, resume-review)                   └─ POST /api/reset
+/api/v1/* LLM Inference Gateway (src/gateway.js)                                        /api/* Benchmark & Legacy API
+├─ POST /api/v1/chat/completions (enforces tier + X-Algorithm, runs 4 algos parallel)   ├─ POST /api/check
+├─ POST /api/v1/simulate         (4-lane batch & boundary-seam attack runner)           ├─ POST /api/benchmark
+├─ GET  /api/v1/benchmarks       (boundary seam, 100k latency p50/p99, 10k-key memory)  ├─ GET  /api/benchmark/suite
+├─ POST /api/v1/reset            (clears single-key or all-key limiter state)           └─ POST /api/reset
+└─ GET  /api/v1/tiers            (sk-free-tier, sk-pro-tier, sk-ent-tier)
 ```
 
-### Key Features Implemented
-- **Zero-Login JWT Tiering (`/v1/auth/personas`, `/v1/auth/token`):** One-click HS256 Bearer tokens (`student-free`, `student-pro`, `campus-lab`) plus a custom JWT minter and `No JWT` (`401`) mode — real HTTP authentication without login/signup boilerplate.
-- **Cost-Based Endpoint Policies (`/v1/admin/policies`):** Per-`${sub}:${endpoint}` isolation across 3 endpoints (`10s` default demo windows):
-  - `POST /v1/ai/interview-hint` (`tokenBucket`): `free: 5`, `pro: 15`, `campus: 40`
-  - `POST /v1/ai/mock-interview` (`slidingWindow`): `free: 3`, `pro: 8`, `campus: 25`
-  - `POST /v1/ai/resume-review` (`slidingWindow`): `free: 1`, `pro: 4`, `campus: 12`
-- **Standard Wire Rate-Limit Headers (CORS-exposed):** `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, `X-RateLimit-Reset-After`, `X-RateLimit-Policy`, `RateLimit-*`, and `Retry-After` on `429`.
-- **Shadow Comparison & 6-Step Request X-Ray:** Every gateway request runs the active algorithm for enforcement while evaluating the other two algorithms in shadow mode, returning a 6-step `trace` (`JWT` → `Policy` → `Clock & Key` → `O(1) Math` → `Shadow Diff` → `Headers & Status`).
-- **Dual-Mode Clock:** Live `Date.now()` for real-time recovery over `10s` windows, plus optional `X-Sim-Timestamp-Ms` header to trigger deterministic cross-boundary HTTP attacks in under a second.
+### Pre-Seeded API Key Tiers
+| API Key | Tier | Default Quota | Refill Rate |
+| :--- | :--- | :---: | :---: |
+| `sk-free-tier` | `FREE` | `5 req / 10s` | `0.5 tok/s` |
+| `sk-pro-tier` | `PRO` | `20 req / 10s` | `2.0 tok/s` |
+| `sk-ent-tier` | `ENTERPRISE` | `100 req / 10s` | `10.0 tok/s` |
+
+Every `POST /api/v1/chat/completions` call returns `200 OK` (mocked `llama-3.3-70b` worker completion) or `429 Too Many Requests` with CORS-exposed headers: `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, `X-RateLimit-Algorithm`, `X-RateLimit-Tier`, and `Retry-After` (on `429`).
 
 ---
 
-## 4. Benchmark Results
+## 2. Algorithm Complexity & Trade-Offs
 
-See **[BENCHMARKING.md](./BENCHMARKING.md)** for full methodology, caveats, and all six scenarios. Snapshot from `node src/benchmark.js` (`limit = 20 / 10s`):
+| Algorithm | Time / Request | Space / Client | Stored State | Core Behavior |
+| :--- | :---: | :---: | :--- | :--- |
+| **Fixed Window Counter** | $O(1)$ | $O(1)$ | `2` numbers (`windowKey`, `count`) | Abrupt reset at boundaries; permits up to **2× limit** across seams. |
+| **Sliding Window Counter** | $O(1)$ | $O(1)$ | `3` numbers (`windowKey`, `prevCount`, `currCount`) | Weighted `prev × (1 - elapsed/W) + curr` bounds seam spikes at $O(1)$ space. |
+| **Sliding Window Log** | $O(N)$ worst / $O(1)$ amort. | $O(N)$ | Up to `limit` timestamps | Exact rolling-window enforcement (`0%` overshoot), linear memory per key. |
+| **Token Bucket** | $O(1)$ | $O(1)$ | `2` numbers (`tokens`, `lastRefill`) | Continuous lazy refill at `refillRatePerSec`; burst capped at `limit`. |
 
-### Boundary Double-Burst Attack (`60` requests straddling `t = 10s`)
-| Algorithm | Allowed | Blocked | Peak in Any 10s Window | Excess Over Limit |
+---
+
+## 3. Measured Benchmark Results (`cd backend && node src/benchmark.js`)
+
+### Boundary Seam Burst (`60` requests across `10s` reset, `limit = 20 / 10s`)
+| Algorithm | Admitted | Blocked | Peak in Any 10s Window | Excess Over SLA |
 | :--- | :---: | :---: | :---: | :---: |
-| **Fixed Window Counter** | 40 | 20 | **40** (`[9500, 10240]ms`) | **+20 (+100%)** |
-| **Sliding Window Counter** | 21 | 39 | 21 (`[9500, 10050]ms`) | +1 (+5%) |
-| **Token Bucket** | 21 | 39 | 21 (`[9500, 10050]ms`) | +1 (+5%) |
-| **Sliding Window Log (Exact)** | 20 | 40 | 20 (`[9500, 9690]ms`) | 0 (0%) |
+| **Fixed Window Counter** | 40 | 20 | **40** (`[9500, 10240]ms`) | **+100%** |
+| **Sliding Window Counter** | 21 | 39 | 21 (`[9500, 10050]ms`) | +5% |
+| **Sliding Window Log** | 20 | 40 | 20 (`[9500, 9690]ms`) | 0% |
+| **Token Bucket** | 21 | 39 | 21 (`[9500, 10050]ms`) | +5% |
 
-### Scale & Memory (`250,000` ops across `2,500` clients, `limit = 100`)
-- **O(1) limiters (`Fixed` / `Sliding Counter` / `Token Bucket`):** `5,000`–`7,500` total stored primitives (`~1.3M–4.7M ops/sec`).
-- **O(limit) baseline (`Sliding Window Log`):** `250,000` stored primitives (`33×–50×` more state, `~9.1–9.5 MB` heap delta).
+### Execution Latency (`100,000` ops across `1,000` API keys)
+| Algorithm | Complexity | `p50 (ns)` | `p99 (ns)` | Throughput |
+| :--- | :---: | :---: | :---: | :---: |
+| **Fixed Window Counter** | $O(1)$ | `256` | `679` | `4,224,176 ops/s` |
+| **Sliding Window Counter** | $O(1)$ | `1,186` | `1,516` | `884,474 ops/s` |
+| **Sliding Window Log** | $O(N)$ | `436` | `3,655` | `2,131,230 ops/s` |
+| **Token Bucket** | $O(1)$ | `1,221` | `1,873` | `894,948 ops/s` |
 
-### Concurrency Race Simulation (`limit = 5`, `12` same-ms requests)
-- **Naive Async Read-Modify-Write:** `12` allowed (`+7` overshoot).
-- **Atomic / Serialized Update:** `5` allowed (`0` overshoot).
+### Memory Footprint (`10,000` active API keys, `limit = 50`)
+| Algorithm | Space | Stored Primitives | Bytes / Client |
+| :--- | :---: | :---: | :---: |
+| **Fixed Window Counter** | $O(1)$ | `20,000` (`2`/key) | `72 B` |
+| **Sliding Window Counter** | $O(1)$ | `30,000` (`3`/key) | `88 B` |
+| **Sliding Window Log** | $O(N)$ | `500,000` (`50`/key, `+34,056 KB` heap) | `496 B` |
+| **Token Bucket** | $O(1)$ | `20,000` (`2`/key) | `72 B` |
 
 ---
 
-## 5. Local Setup & Running
+## 4. Local Setup
 
-### Prerequisites
-- Node.js `>= 18` and `npm`
-
-### 1. Backend, Benchmarks & Tests
 ```bash
+# 1. Backend, Tests & Benchmarks
 cd backend
 npm install
-npm test                 # 45 unit & HTTP integration tests (9 suites)
-node src/benchmark.js    # 6-section CLI benchmark report (--json for raw JSON)
-npm start                # Starts API server on http://localhost:5000
-```
+npm test                 # 36 unit & HTTP integration tests (7 suites)
+node src/benchmark.js    # CLI benchmark report (--json for raw JSON)
+npm start                # http://localhost:5000
 
-### 2. Frontend Dashboard
-```bash
+# 2. Monochrome Frontend Observatory
 cd frontend
 npm install
-npm run dev              # Starts Vite dev server on http://localhost:5173
-npm run build            # Production build
+npm run dev              # http://localhost:5173
+npm run build            # production bundle
 npm run lint             # ESLint check
 ```
 
-**Optional Environment Variables:**
-- Backend: `PORT` (default `5000`), `CORS_ORIGIN` (comma-separated, defaults to permissive), `JWT_SECRET` (defaults to demo secret).
-- Frontend: `VITE_API_BASE_URL` (defaults to `http://localhost:5000`).
+The Simulator opens on the **All Algorithms** tab — all four limiters live side-by-side on one page, with per-algorithm verdicts, state, and counts — followed by four tabs that each focus on a single algorithm. Use the sun/moon toggle in the header to switch between dark and light mode; the choice is persisted in `localStorage` and defaults to your OS preference.
 
----
-
-## 6. Quick `curl` Smoke Test
+## 5. Quick `curl` Test
 
 ```bash
-# 1. Fetch a demo student JWT
-TOKEN=$(curl -s http://localhost:5000/v1/auth/personas | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.personas[0].token)")
-
-# 2. Fire requests against /v1/ai/resume-review (free tier limit: 1 / 10s)
-curl -i -X POST http://localhost:5000/v1/ai/resume-review \
-  -H "Authorization: Bearer $TOKEN" \
+curl -i -X POST http://localhost:5000/api/v1/chat/completions \
+  -H "X-API-Key: sk-free-tier" \
+  -H "X-Algorithm: sliding-counter" \
   -H "Content-Type: application/json" \
-  -d '{"prompt":"Review my backend intern bullet"}'
+  -d '{"model":"llama-3.3-70b","messages":[{"role":"user","content":"ping"}]}'
 ```
-
----
-
-## 7. Interview Readiness Notes
-
-1. **Why Fixed Window allows a 2× burst:** At `limit = 20 / 10s`, `20` requests at `t = 9.5s` fall into `windowKey = 0` (`[0, 10s)`), and `20` requests at `t = 10.05s` fall into `windowKey = 1` (`[10s, 20s)`). Both windows independently see `<= 20`, admitting `40` requests within `550ms`.
-2. **Token Bucket refill without background timers:** Store `{ tokens, lastRefill }`. On each request at `timestampMs`, lazily compute `elapsed = timestampMs - lastRefill` (clamped so out-of-order timestamps never move `lastRefill` backwards) and set `tokens = min(capacity, tokens + elapsed * (limit / windowMs))` in $O(1)$ time.
-3. **Same-millisecond concurrency race:** In an async store (`GET` -> `await` -> `SET`), concurrent requests read the same stale counter and overwrite each other (`12/5` allowed in `benchmark.js`). Prevent it via synchronous single-threaded updates in a single Node process, or atomic `INCR` / Lua scripts in distributed Redis.
-
----
-
-## 8. Screenshots
-
-> _Add a screenshot of the running dashboard (`Gateway` + `Benchmarks` views) here before final submission, e.g. `![Dashboard](./docs/screenshot-gateway.png)`._

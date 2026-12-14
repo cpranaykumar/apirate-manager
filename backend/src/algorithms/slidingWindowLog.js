@@ -63,6 +63,7 @@ export class SlidingWindowLogLimiter {
           activeLogSize: updatedCount,
           limit,
           cutoffMs: cutoff,
+          timestamps: state.timestamps.slice(state.head),
         },
       };
     }
@@ -75,6 +76,7 @@ export class SlidingWindowLogLimiter {
         activeLogSize: activeCount,
         limit,
         cutoffMs: cutoff,
+        timestamps: state.timestamps.slice(state.head),
       },
     };
   }

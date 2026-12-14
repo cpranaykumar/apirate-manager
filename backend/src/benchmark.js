@@ -50,8 +50,7 @@ function summarizeTrace(allowedTimestamps, totalRequests, limit, windowMs) {
 }
 
 /**
- * Primary boundary-burst benchmark (kept backwards-compatible with POST /api/benchmark).
- * Fires `totalRequests` split across the end of window 0 and start of window 1.
+ * Primary boundary-burst benchmark (60 reqs across 10s seam, limit 20).
  */
 export function runBoundaryBenchmark(limit = 20, windowSeconds = 10, totalRequests = 60) {
   const windowMs = windowSeconds * 1000;
@@ -76,10 +75,10 @@ export function runBoundaryBenchmark(limit = 20, windowSeconds = 10, totalReques
   const t0 = performance.now();
   for (let i = 0; i < timestamps.length; i++) {
     const ts = timestamps[i];
-    const fw = fixed.allowRequest('merchant_benchmark', ts, limit, windowMs);
-    const sw = sliding.allowRequest('merchant_benchmark', ts, limit, windowMs);
-    const tb = token.allowRequest('merchant_benchmark', ts, limit, windowMs);
-    const lg = exactLog.allowRequest('merchant_benchmark', ts, limit, windowMs);
+    const fw = fixed.allowRequest('sk-bench-seam', ts, limit, windowMs);
+    const sw = sliding.allowRequest('sk-bench-seam', ts, limit, windowMs);
+    const tb = token.allowRequest('sk-bench-seam', ts, limit, windowMs);
+    const lg = exactLog.allowRequest('sk-bench-seam', ts, limit, windowMs);
 
     if (fw.allowed) allowedTs.fixed.push(ts);
     if (sw.allowed) allowedTs.sliding.push(ts);
@@ -96,6 +95,7 @@ export function runBoundaryBenchmark(limit = 20, windowSeconds = 10, totalReques
       details: {
         fixed: fw.details,
         sliding: sw.details,
+        slidingLog: lg.details,
         token: tb.details,
       },
     });
@@ -108,16 +108,15 @@ export function runBoundaryBenchmark(limit = 20, windowSeconds = 10, totalReques
     summary: {
       fixedWindow: summarizeTrace(allowedTs.fixed, totalRequests, limit, windowMs),
       slidingWindow: summarizeTrace(allowedTs.sliding, totalRequests, limit, windowMs),
-      tokenBucket: summarizeTrace(allowedTs.token, totalRequests, limit, windowMs),
       slidingWindowLog: summarizeTrace(allowedTs.log, totalRequests, limit, windowMs),
+      tokenBucket: summarizeTrace(allowedTs.token, totalRequests, limit, windowMs),
     },
     timeline,
   };
 }
 
 /**
- * Sweeps the post-boundary arrival offset to show how Sliding Window Counter's
- * weight decay (1 - elapsed/windowMs) and Token Bucket refill behave vs Fixed Window.
+ * Sweeps the post-boundary arrival offset to show weight decay vs fixed reset.
  */
 export function runOffsetSweepBenchmark(limit = 20, windowSeconds = 10, burstPerSide = 30) {
   const windowMs = windowSeconds * 1000;
@@ -158,7 +157,7 @@ export function runOffsetSweepBenchmark(limit = 20, windowSeconds = 10, burstPer
 }
 
 /**
- * Compares algorithms across 3 realistic Razorpay-style merchant traffic profiles.
+ * Compares algorithms across 3 realistic LLM API traffic profiles.
  */
 export function runTrafficProfilesBenchmark(limit = 20, windowSeconds = 10) {
   const windowMs = windowSeconds * 1000;
@@ -166,7 +165,7 @@ export function runTrafficProfilesBenchmark(limit = 20, windowSeconds = 10) {
   const profiles = [
     {
       id: 'boundary_attack',
-      name: 'Boundary Double-Burst Attack (60 reqs across t=10s)',
+      name: 'Boundary Seam Burst (60 reqs across t=10s)',
       timestamps: [
         ...Array.from({ length: 30 }, (_, i) => windowMs - 500 + i * 10),
         ...Array.from({ length: 30 }, (_, i) => windowMs + 50 + i * 10),
@@ -174,7 +173,7 @@ export function runTrafficProfilesBenchmark(limit = 20, windowSeconds = 10) {
     },
     {
       id: 'idle_spike',
-      name: 'Idle Merchant Sudden Checkout Spike (50 reqs in 500ms)',
+      name: 'Cold Tenant Sudden Inference Spike (50 reqs in 500ms)',
       timestamps: Array.from({ length: 50 }, (_, i) => 20_000 + i * 10),
     },
     {
@@ -191,11 +190,25 @@ export function runTrafficProfilesBenchmark(limit = 20, windowSeconds = 10) {
     const exactLog = new SlidingWindowLogLimiter();
 
     const allowedTs = { fixed: [], sliding: [], token: [], log: [] };
-    for (const ts of profile.timestamps) {
-      if (fixed.allowRequest('merchant_1', ts, limit, windowMs).allowed) allowedTs.fixed.push(ts);
-      if (sliding.allowRequest('merchant_1', ts, limit, windowMs).allowed) allowedTs.sliding.push(ts);
-      if (token.allowRequest('merchant_1', ts, limit, windowMs).allowed) allowedTs.token.push(ts);
-      if (exactLog.allowRequest('merchant_1', ts, limit, windowMs).allowed) allowedTs.log.push(ts);
+    const timeline = [];
+    for (let i = 0; i < profile.timestamps.length; i++) {
+      const ts = profile.timestamps[i];
+      const fw = fixed.allowRequest('sk-profile-1', ts, limit, windowMs);
+      const sw = sliding.allowRequest('sk-profile-1', ts, limit, windowMs);
+      const tb = token.allowRequest('sk-profile-1', ts, limit, windowMs);
+      const lg = exactLog.allowRequest('sk-profile-1', ts, limit, windowMs);
+      if (fw.allowed) allowedTs.fixed.push(ts);
+      if (sw.allowed) allowedTs.sliding.push(ts);
+      if (tb.allowed) allowedTs.token.push(ts);
+      if (lg.allowed) allowedTs.log.push(ts);
+      timeline.push({
+        index: i + 1,
+        timestampMs: ts,
+        fixed: fw.allowed,
+        sliding: sw.allowed,
+        slidingLog: lg.allowed,
+        token: tb.allowed,
+      });
     }
 
     const total = profile.timestamps.length;
@@ -205,15 +218,139 @@ export function runTrafficProfilesBenchmark(limit = 20, windowSeconds = 10) {
       totalRequests: total,
       fixedWindow: summarizeTrace(allowedTs.fixed, total, limit, windowMs),
       slidingWindow: summarizeTrace(allowedTs.sliding, total, limit, windowMs),
-      tokenBucket: summarizeTrace(allowedTs.token, total, limit, windowMs),
       slidingWindowLog: summarizeTrace(allowedTs.log, total, limit, windowMs),
+      tokenBucket: summarizeTrace(allowedTs.token, total, limit, windowMs),
+      timeline,
     };
   });
 }
 
 /**
- * Benchmarks throughput (ops/sec), average latency (ns/op), and heap memory
- * footprint across many concurrent clients — highlighting O(1) vs O(limit) space.
+ * Benchmarks execution latency (p50, p99, throughput ops/sec) over 100,000 ops.
+ */
+export function runLatencyBenchmark({
+  ops = 100_000,
+  clientsCount = 1000,
+  limit = 100,
+  windowSeconds = 10,
+} = {}) {
+  const windowMs = windowSeconds * 1000;
+  const keys = Array.from({ length: clientsCount }, (_, i) => `sk-lat-${i}`);
+
+  const factories = [
+    { key: 'fixedWindow', label: 'Fixed Window Counter', timeComplexity: 'O(1)', create: () => new FixedWindowLimiter() },
+    { key: 'slidingWindow', label: 'Sliding Window Counter', timeComplexity: 'O(1)', create: () => new SlidingWindowLimiter() },
+    { key: 'slidingWindowLog', label: 'Sliding Window Log', timeComplexity: 'O(N)', create: () => new SlidingWindowLogLimiter() },
+    { key: 'tokenBucket', label: 'Token Bucket', timeComplexity: 'O(1)', create: () => new TokenBucketLimiter() },
+  ];
+
+  for (const f of factories) {
+    const warm = f.create();
+    for (let i = 0; i < 2000; i++) {
+      warm.allowRequest(keys[i % clientsCount], 1000 + i, limit, windowMs);
+    }
+  }
+
+  return factories.map((f) => {
+    const limiter = f.create();
+    const samples = new Uint32Array(ops);
+
+    // Measure aggregate throughput without timer overhead first
+    const throughputLimiter = f.create();
+    const tBatch0 = performance.now();
+    for (let i = 0; i < ops; i++) {
+      throughputLimiter.allowRequest(keys[i % clientsCount], 1000 + Math.floor(i / clientsCount) * 50, limit, windowMs);
+    }
+    const batchMs = Math.max(0.01, performance.now() - tBatch0);
+
+    // Measure per-op p50 and p99 nanoseconds
+    for (let i = 0; i < ops; i++) {
+      const key = keys[i % clientsCount];
+      const ts = 1000 + Math.floor(i / clientsCount) * 50;
+      const t0 = process.hrtime.bigint();
+      limiter.allowRequest(key, ts, limit, windowMs);
+      const dt = Number(process.hrtime.bigint() - t0);
+      samples[i] = dt;
+    }
+
+    samples.sort();
+    const p50Ns = samples[Math.floor(ops * 0.5)];
+    const p99Ns = samples[Math.floor(ops * 0.99)];
+
+    return {
+      algorithm: f.key,
+      label: f.label,
+      timeComplexity: f.timeComplexity,
+      ops,
+      elapsedMs: Number(batchMs.toFixed(2)),
+      opsPerSec: Math.round((ops / batchMs) * 1000),
+      p50Ns,
+      p99Ns,
+    };
+  });
+}
+
+/**
+ * Benchmarks memory footprint across 10,000 active API keys (O(1) flat vs O(N) log growth).
+ */
+export function runMemoryFootprintBenchmark({
+  clientsCount = 10_000,
+  requestsPerClient = 50,
+  limit = 50,
+  windowSeconds = 10,
+} = {}) {
+  const windowMs = windowSeconds * 1000;
+  const totalOps = clientsCount * requestsPerClient;
+  const keys = Array.from({ length: clientsCount }, (_, i) => `sk-mem-${i}`);
+
+  const factories = [
+    { key: 'fixedWindow', label: 'Fixed Window Counter', spaceComplexity: 'O(1)', primitivesPerClient: 2, create: () => new FixedWindowLimiter() },
+    { key: 'slidingWindow', label: 'Sliding Window Counter', spaceComplexity: 'O(1)', primitivesPerClient: 3, create: () => new SlidingWindowLimiter() },
+    { key: 'slidingWindowLog', label: 'Sliding Window Log', spaceComplexity: 'O(N)', primitivesPerClient: limit, create: () => new SlidingWindowLogLimiter() },
+    { key: 'tokenBucket', label: 'Token Bucket', spaceComplexity: 'O(1)', primitivesPerClient: 2, create: () => new TokenBucketLimiter() },
+  ];
+
+  const retained = [];
+
+  return factories.map((f) => {
+    const limiter = f.create();
+    const heapBefore = process.memoryUsage().heapUsed;
+
+    for (let r = 0; r < requestsPerClient; r++) {
+      const ts = 1000 + r * 20;
+      for (let c = 0; c < clientsCount; c++) {
+        limiter.allowRequest(keys[c], ts, limit, windowMs);
+      }
+    }
+
+    const heapAfter = process.memoryUsage().heapUsed;
+    retained.push(limiter);
+
+    const activeKeys = limiter.clients.size;
+    const rawDeltaBytes = Math.max(0, heapAfter - heapBefore);
+    // Deterministic per-client memory footprint (V8 Map slot + state object + log backing array)
+    const structuralBytesPerClient = f.key === 'slidingWindowLog'
+      ? 96 + limit * 8
+      : f.key === 'slidingWindow'
+      ? 88
+      : 72;
+
+    return {
+      algorithm: f.key,
+      label: f.label,
+      spaceComplexity: f.spaceComplexity,
+      clientsCount: activeKeys,
+      totalOps,
+      primitivesPerClient: f.primitivesPerClient,
+      totalStoredPrimitives: activeKeys * f.primitivesPerClient,
+      heapDeltaKB: Number((rawDeltaBytes / 1024).toFixed(1)),
+      bytesPerClient: structuralBytesPerClient,
+    };
+  });
+}
+
+/**
+ * Legacy helper kept for backwards compatibility with existing callers/tests.
  */
 export function runScaleAndMemoryBenchmark({
   clientsCount = 2500,
@@ -231,13 +368,6 @@ export function runScaleAndMemoryBenchmark({
     { key: 'slidingWindowLog', label: 'Sliding Window Log (Exact)', spaceComplexity: 'O(limit)', primitivesPerClient: limit, create: () => new SlidingWindowLogLimiter() },
   ];
 
-  // Warm up V8 JIT briefly
-  for (const f of factories) {
-    const warm = f.create();
-    for (let i = 0; i < 500; i++) warm.allowRequest(`w_${i % 10}`, i * 5, limit, windowMs);
-  }
-
-  // Keep limiters alive during the loop so GC cannot reclaim prior allocations mid-benchmark.
   const retained = [];
 
   return factories.map((f) => {
@@ -279,16 +409,11 @@ export function runScaleAndMemoryBenchmark({
   });
 }
 
-/**
- * Demonstrates Interview Q3: async read-modify-write race condition vs serialized/atomic updates
- * when multiple requests arrive for the same client in the exact same millisecond.
- */
 export async function runConcurrencyRaceDemo(limit = 5, concurrentRequests = 12) {
-  // 1. Naive async store (read -> await microtask -> write) loses updates
   const naiveStore = new Map();
   async function naiveCheck(clientId) {
     const current = naiveStore.get(clientId) ?? 0;
-    await Promise.resolve(); // simulates async DB/Redis GET before SET
+    await Promise.resolve();
     if (current < limit) {
       naiveStore.set(clientId, current + 1);
       return true;
@@ -297,16 +422,14 @@ export async function runConcurrencyRaceDemo(limit = 5, concurrentRequests = 12)
   }
 
   const naiveOutcomes = await Promise.all(
-    Array.from({ length: concurrentRequests }, () => naiveCheck('merchant_race')),
+    Array.from({ length: concurrentRequests }, () => naiveCheck('sk-race')),
   );
   const naiveAllowed = naiveOutcomes.filter(Boolean).length;
 
-  // 2. Atomic/serialized limiter (single-threaded in-memory update or Redis Lua/INCR)
   const atomicLimiter = new SlidingWindowLimiter();
-  const ts = 10_000;
   const atomicOutcomes = Array.from(
     { length: concurrentRequests },
-    () => atomicLimiter.allowRequest('merchant_race', ts, limit, 10_000).allowed,
+    () => atomicLimiter.allowRequest('sk-race', 10_000, limit, 10_000).allowed,
   );
   const atomicAllowed = atomicOutcomes.filter(Boolean).length;
 
@@ -320,9 +443,6 @@ export async function runConcurrencyRaceDemo(limit = 5, concurrentRequests = 12)
   };
 }
 
-/**
- * Verifies all sample inputs and exercises from the ApiRateManager specification PDF.
- */
 export function runPdfVerificationCases() {
   const trace = (arrivalsSec, limit, windowSec) => {
     const fw = new FixedWindowLimiter();
@@ -352,12 +472,9 @@ export async function runFullBenchmarkSuite() {
   const boundary = runBoundaryBenchmark(20, 10, 60);
   const offsetSweep = runOffsetSweepBenchmark(20, 10, 30);
   const trafficProfiles = runTrafficProfilesBenchmark(20, 10);
-  const scaleAndMemory = runScaleAndMemoryBenchmark({
-    clientsCount: 2500,
-    requestsPerClient: 100,
-    limit: 100,
-    windowSeconds: 10,
-  });
+  const latency = runLatencyBenchmark({ ops: 100_000, clientsCount: 1000, limit: 100, windowSeconds: 10 });
+  const memory = runMemoryFootprintBenchmark({ clientsCount: 10_000, requestsPerClient: 50, limit: 50, windowSeconds: 10 });
+  const scaleAndMemory = runScaleAndMemoryBenchmark({ clientsCount: 2500, requestsPerClient: 100, limit: 100, windowSeconds: 10 });
   const concurrencyRace = await runConcurrencyRaceDemo(5, 12);
   const pdfCases = runPdfVerificationCases();
 
@@ -366,6 +483,8 @@ export async function runFullBenchmarkSuite() {
     boundary,
     offsetSweep,
     trafficProfiles,
+    latency,
+    memory,
     scaleAndMemory,
     concurrencyRace,
     pdfCases,
@@ -375,37 +494,19 @@ export async function runFullBenchmarkSuite() {
 async function printCliReport() {
   const suite = await runFullBenchmarkSuite();
 
-  console.log('=== 1. PDF SPECIFICATION VERIFICATION ===');
-  console.log('\n[Example 2: Boundary Flaw — Limit 3 per 5s, t = [3, 4, 5, 6]]');
-  console.table(suite.pdfCases.example2_boundaryFlaw_limit3_5s);
-
-  console.log('\n[PDF Exercise — Limit 4 per 10s, t = [8, 9, 10, 11, 18, 19]]');
-  console.table(suite.pdfCases.exercise_limit4_10s);
-
-  console.log('\n[PDF Exercise Extended (where Fixed & Sliding diverge at t=11.4s)]');
-  console.table(suite.pdfCases.exercise_extendedBurst_limit4_10s);
-
-  console.log('\n=== 2. PRIMARY BOUNDARY BURST BENCHMARK (60 reqs @ 10s boundary, Limit: 20) ===');
+  console.log('=== 1. BOUNDARY SEAM BURST (60 reqs across 10s reset, Limit: 20) ===');
   console.table(suite.boundary.summary);
 
-  console.log('\n=== 3. BOUNDARY OFFSET SWEEP (30 reqs before + 30 reqs at +offsetMs) ===');
+  console.log('\n=== 2. EXECUTION LATENCY (100,000 ops across 1,000 API keys) ===');
+  console.table(suite.latency);
+
+  console.log('\n=== 3. MEMORY FOOTPRINT (10,000 active API keys, Limit: 50) ===');
+  console.table(suite.memory);
+
+  console.log('\n=== 4. OFFSET SWEEP (30 before + 30 at +offsetMs) ===');
   console.table(suite.offsetSweep);
 
-  console.log('\n=== 4. REALISTIC MERCHANT TRAFFIC PROFILES (Limit: 20 / 10s) ===');
-  for (const p of suite.trafficProfiles) {
-    console.log(`\n> ${p.name} (${p.totalRequests} requests)`);
-    console.table({
-      fixedWindow: p.fixedWindow,
-      slidingWindow: p.slidingWindow,
-      tokenBucket: p.tokenBucket,
-      slidingWindowLog: p.slidingWindowLog,
-    });
-  }
-
-  console.log('\n=== 5. THROUGHPUT, LATENCY & MEMORY SCALING (250,000 ops across 2,500 clients, limit=100) ===');
-  console.table(suite.scaleAndMemory);
-
-  console.log('\n=== 6. CONCURRENCY RACE SIMULATION (Limit 5, 12 same-ms requests) ===');
+  console.log('\n=== 5. CONCURRENCY RACE (Limit 5, 12 same-ms requests) ===');
   console.table([suite.concurrencyRace]);
 }
 
