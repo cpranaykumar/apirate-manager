@@ -23,6 +23,50 @@ async function post(path, body = {}, headers = {}) {
 }
 
 describe('LLM Inference Gateway (/api/v1/*)', () => {
+  it('enforces agent tier quotas and supports retrying the same file', async () => {
+    async function review(id, apiKey, fixed) {
+      let elapsed = 0;
+      let done = 0;
+      let calls = 0;
+      while (done < 8 && calls < 24) {
+        const response = await post('/api/v1/chat/completions', {
+          agentRunId: id.repeat(36), timestampMs: elapsed * 1000, limit: 999,
+          algorithm: 'token-bucket', messages: [{ role: 'user', content: 'Review file ' + (done + 1) }],
+        }, { 'X-API-Key': apiKey });
+        calls++;
+        if (response.status === 200) done++;
+        else {
+          assert.equal(response.status, 429);
+          elapsed += fixed || Number(response.headers.get('retry-after'));
+        }
+      }
+      return [done, calls, elapsed];
+    }
+    assert.deepEqual(await review('a', 'sk-free-tier', 1), [8, 14, 6]);
+    assert.deepEqual(await review('b', 'sk-free-tier'), [8, 11, 6]);
+    assert.deepEqual(await review('c', 'sk-pro-tier'), [8, 8, 0]);
+    assert.deepEqual(await review('d', 'sk-ent-tier'), [8, 8, 0]);
+  });
+  it('replays a boundary without changing the shared quota or rewinding time', async () => {
+    const path = '/api/v1/simulate';
+    await post('/api/v1/reset', { apiKey: 'sk-free-tier' });
+    await post(path, { timestamps: [9000] });
+    const replay = await post(path, { mode: 'boundary-seam', isolated: true, startTimestampMs: 9999 });
+    assert.ok(replay.json.requests[0].timestampMs >= 9999);
+    assert.equal(replay.json.summary.fixedWindow.allowed, 10);
+    assert.equal(replay.json.summary.slidingWindowLog.allowed, 5);
+    const next = await post(path, { timestamps: [9100, 9200, 9300, 9400, 9500] });
+    assert.equal(next.json.summary.fixedWindow.allowed, 4);
+  });
+
+  it('rejects invalid or oversized runs before processing requests', async () => {
+    for (const body of [{ count: 0 }, { timestamps: [null] }, { timestamps: Array(201).fill(0) },
+      { mode: 'boundary-seam', limit: 101 }, { windowSeconds: 0.0001 }]) {
+      assert.equal((await post('/api/v1/simulate', body)).status, 400);
+    }
+    assert.equal((await post('/api/v1/simulate', { apiKey: 'constructor' })).status, 401);
+  });
+
   it('GET /api/v1/tiers returns pre-seeded subscription tiers', async () => {
     const res = await fetch(`${base}/api/v1/tiers`);
     const json = await res.json();

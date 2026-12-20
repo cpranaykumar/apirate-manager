@@ -1,6 +1,10 @@
-# ApiRate Manager — LLM Inference API Gateway & Parallel Rate-Limiter Observatory
+# ApiRate Manager
 
-A strictly monochrome, real-time **LLM Inference API Gateway** (`POST /api/v1/chat/completions`) paired with a **4-Lane Parallel Rate-Limiter Observatory** comparing **Fixed Window Counter**, **Sliding Window Counter**, **Sliding Window Log**, and **Token Bucket** simultaneously against identical request timestamps.
+[Live site](https://apirate-manager-production.up.railway.app/) · [Run and deploy](DEPLOY.md) · [Demo and release notes](SHOWCASE.md) · [Benchmark methodology](BENCHMARKING.md)
+
+**An AI agent reviews eight files. What happens when its API key only allows five calls up front?** Run the code review, watch HTTP 429 responses stop excess calls before GPU dispatch, then compare a fixed retry interval with Retry-After. The gateway makes real decisions against simulated inference workers.
+
+The gateway evaluates each request to `POST /api/v1/chat/completions` with four algorithms using the same timestamp. The selected algorithm determines the HTTP response. The dashboard shows how the other three would have handled the same traffic.
 
 ---
 

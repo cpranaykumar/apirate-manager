@@ -24,7 +24,7 @@ function extractRateHeaders(headersObj) {
 }
 
 export async function checkHealth() {
-  const res = await fetch(`${API_BASE_URL}/api/health`);
+  const res = await fetch(`${API_BASE_URL}/api/health`, { signal: AbortSignal.timeout(8000) });
   const data = await res.json();
   if (!res.ok || !data.ok) throw new Error(data.error || "Health check failed");
   return data;
@@ -38,6 +38,8 @@ export async function fetchTiers() {
 }
 
 export async function sendCompletion({
+  agentRunId,
+  signal,
   apiKey,
   algorithm = "sliding-counter",
   limit,
@@ -58,9 +60,11 @@ export async function sendCompletion({
   const t0 = performance.now();
   const res = await fetch(`${API_BASE_URL}/api/v1/chat/completions`, {
     method: "POST",
+    signal,
     headers,
     body: JSON.stringify({
       model: "llama-3.3-70b",
+      agentRunId,
       algorithm,
       limit,
       windowSeconds,
@@ -71,6 +75,7 @@ export async function sendCompletion({
   const clientLatencyMs = Math.round((performance.now() - t0) * 10) / 10;
   const wireHeaders = extractRateHeaders(res.headers);
   const body = await res.json();
+  if (!res.ok && res.status !== 429) throw new Error(body.error?.message || "Gateway request failed");
 
   return {
     status: res.status,
@@ -89,6 +94,8 @@ export async function runParallelSimulation({
   refillRatePerSec,
   count,
   startTimestampMs,
+  isolated = false,
+  timestamps,
 }) {
   const res = await fetch(`${API_BASE_URL}/api/v1/simulate`, {
     method: "POST",
@@ -104,6 +111,8 @@ export async function runParallelSimulation({
       refillRatePerSec,
       count,
       startTimestampMs,
+      isolated,
+      timestamps,
     }),
   });
   const data = await res.json();

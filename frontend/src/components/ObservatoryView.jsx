@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Play, Pause, RotateCcw, Send, ArrowRight, Cpu } from "lucide-react";
+import { Play, Pause, RotateCcw, Send, ArrowRight, Cpu, Bot, ShieldCheck, Square, Check, FileCode2 } from "lucide-react";
 import { sendCompletion, runParallelSimulation, resetGateway } from "../api";
 
 const ALGORITHMS = [
@@ -44,9 +44,9 @@ const TIERS = [
 ];
 
 const LLM_PROMPTS = [
-  "Explain transformer self-attention in 2 lines",
-  "Write an indexed Postgres query for active tenants",
-  "Debug Node.js async read-modify-write race",
+  "Review the changed file for regressions.",
+  "Generate a unit test for the new function.",
+  "Summarize the pull request for the reviewer.",
 ];
 
 const ACCENT_STYLES = {
@@ -289,7 +289,139 @@ function AlgoLiveState({ algo, details, limit, windowSeconds, ratePerSec, simNow
   );
 }
 
+export function AgentReplay() {
+  const [tier, setTier] = useState(TIERS[0]);
+  const [interval, setIntervalSeconds] = useState("1");
+  const [events, setEvents] = useState([]);
+  const [status, setStatus] = useState("");
+  const [busy, setBusy] = useState(false);
+  const controller = useRef(null);
+  useEffect(() => () => controller.current?.abort(), []);
+  const accepted = events.filter(e => e.ok).length;
+  const blocked = events.length - accepted;
+  const retries = events.filter(e => e.retry).length;
+
+  function clear() {
+    setEvents([]);
+    setStatus("");
+  }
+
+  async function start() {
+    const abort = new AbortController();
+    controller.current = abort;
+    clear();
+    setBusy(true);
+    try {
+      const agentRunId = crypto.randomUUID();
+      let t = 0;
+      let file = 1;
+      let retry = false;
+      for (let attempt = 1; file <= 8 && attempt <= 24; attempt++) {
+        setStatus(`Reviewing file ${file} of 8…`);
+        const { ok, wireHeaders } = await sendCompletion({
+          agentRunId, signal: abort.signal, apiKey: tier.apiKey,
+          algorithm: "token-bucket", timestampMs: t * 1000,
+          prompt: `Review changed file ${file} for regressions and suggest a test.`,
+        });
+        const hint = Number(wireHeaders["retry-after"]);
+        const wait = interval === "auto" ? hint : Number(interval);
+        const event = { file, retry, t, ok, attempt, hint, wait, remaining: wireHeaders["x-ratelimit-remaining"] };
+        setEvents(prev => [...prev, event]);
+        retry = !ok;
+        if (ok) {
+          file++;
+        } else {
+          setStatus(`File ${file} paused · retrying in ${wait}s · no GPU dispatched`);
+          await new Promise(resolve => {
+            const timer = setTimeout(resolve, wait * 1000);
+            abort.signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+          });
+          abort.signal.throwIfAborted();
+          t += wait;
+        }
+      }
+      setStatus(file > 8 ? `Review complete · ${t}s spent waiting for quota` : "Attempt limit reached");
+    } catch {
+      setStatus(abort.signal.aborted ? "Agent stopped" : "Gateway unavailable. Check the connection and run again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="mx-auto max-w-4xl py-4 sm:py-9">
+      <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">AI agent rate limits</h1>
+      <p className="mt-3 max-w-2xl text-[15px] leading-6 text-zinc-600 dark:text-zinc-400">
+        A coding agent reviews eight files, one API call per file. Watch the gateway delay excess requests before they reach the simulated GPU.
+      </p>
+      <div className="mt-7 overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
+        <div className="grid items-end gap-4 p-5 sm:grid-cols-[1fr_1fr_auto] sm:p-6">
+          <label className="grid gap-2 text-sm font-medium">Subscription tier
+            <select disabled={busy} value={tier.apiKey} onChange={e => { clear(); setTier(TIERS.find(t => t.apiKey === e.target.value)); }}>
+              {TIERS.map((t,i) => <option key={t.apiKey} value={t.apiKey}>{["Free","Pro","Enterprise"][i]} · {t.limit} calls / 10s</option>)}
+            </select>
+          </label>
+          <label className="grid gap-2 text-sm font-medium">Retry policy
+            <select disabled={busy} value={interval} onChange={e => { clear(); setIntervalSeconds(e.target.value); }}>
+              {[1,2,5,10].map(n => <option key={n} value={n}>Every {n} second{n === 1 ? "" : "s"}</option>)}
+              <option value="auto">Follow Retry-After</option>
+            </select>
+          </label>
+          <button type="button" onClick={busy ? () => controller.current?.abort() : start}
+            className="flex h-11 items-center justify-center gap-2 rounded-lg bg-emerald-700 px-6 text-sm font-semibold text-white hover:bg-emerald-800 dark:bg-emerald-400 dark:text-zinc-950 dark:hover:bg-emerald-300">
+            {busy ? <Square size={15} fill="currentColor"/> : <Play size={15} fill="currentColor"/>}
+            {busy ? "Stop review" : events.length ? "Run again" : "Run review"}
+          </button>
+        </div>
+        <div className="agent-flow flex items-start justify-around border-y border-zinc-200 px-2 py-8 dark:border-zinc-800 sm:px-10 sm:py-10">
+          {[[Bot,"Agent",events.length,"calls"],[ShieldCheck,"Gateway",blocked,"blocked"],[Cpu,"GPU",accepted,"admitted"]].map(([Icon,name,value,label],i) =>
+            <div key={name} className="relative flex w-1/3 flex-col items-center gap-2">
+              {i < 2 && <div aria-hidden="true" className="absolute left-[calc(50%+32px)] top-6 flex w-[calc(100%-64px)] items-center text-zinc-400 sm:top-7">
+                <span className="h-px grow bg-current"/><ArrowRight size={15} className="-ml-2"/>
+              </div>}
+              <div className={`grid size-12 place-items-center rounded-2xl border shadow-sm sm:size-14 ${i===1 ? "border-emerald-400 bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300" : "border-zinc-200 bg-white dark:border-zinc-700 dark:bg-zinc-900"}`}>
+                <Icon size={25} strokeWidth={1.7}/>
+              </div>
+              <span className="mt-1 text-sm font-semibold">{name}</span>
+              <span className="text-xs tabular-nums text-zinc-600 sm:text-sm dark:text-zinc-400">{value} {label}</span>
+            </div>)}
+        </div>
+        <div className="p-5 sm:p-6">
+          <div className="flex items-center justify-between gap-2 text-sm font-medium">
+            <span className="flex items-center gap-2"><FileCode2 size={17}/>Code review</span>
+            <span>{accepted} / 8 files</span>
+          </div>
+          <div className="my-3 flex gap-1.5" aria-hidden="true">
+            {Array.from({length:8},(_,i) => <span key={i} className={`h-2 flex-1 rounded-full ${i<accepted ? "bg-emerald-500" : busy && i===accepted ? "bg-amber-400" : "bg-zinc-200 dark:bg-zinc-700"}`}/>)}
+          </div>
+          <p role="status" className="flex items-center gap-2 text-sm text-zinc-600 dark:text-zinc-400">
+            {accepted===8 && <Check size={16} className="text-emerald-500"/>}
+            {status || `Starts with ${tier.limit} calls. ${tier.refillRate < 1 ? "One call refills every 2 seconds." : tier.refillRate + " calls refill per second."}`}
+          </p>
+        </div>
+      </div>
+      {events.length > 0 && <details className="mt-4 rounded-xl border border-zinc-200 bg-white px-5 text-sm dark:border-zinc-800 dark:bg-zinc-900">
+        <summary className="py-4 font-medium">Request log · {events.length} calls · {retries} retries</summary>
+        <p className="break-all font-mono text-xs text-zinc-500">POST /api/v1/chat/completions</p>
+        <ol className="my-3 max-h-52 overflow-auto font-mono text-xs">
+          {[...events].reverse().map(e => <li key={e.attempt} className="flex flex-wrap gap-x-4 border-t border-zinc-200 py-2 dark:border-zinc-800">
+            <span>+{e.t}s</span><span>File {e.file}{e.retry && " · retry"}</span>
+            <span className={e.ok ? "text-emerald-700 dark:text-emerald-300" : "text-amber-700 dark:text-amber-300"}>{e.ok ? "200 → GPU" : "429 → blocked"}</span>
+            <span>{e.ok ? e.remaining + " calls left" : "Retry-After " + e.hint + "s · agent waits " + e.wait + "s"}</span>
+          </li>)}
+        </ol>
+      </details>}
+    </section>
+  );
+}
+
 export default function ObservatoryView() {
+  const [running, setRunning] = useState(false);
+  const [failure, setFailure] = useState("");
+  const reportFailure = useCallback(() => {
+    setRunning(false);
+    setFailure("Gateway request failed. Check the connection and reset before continuing.");
+  }, []);
   const [algoSlug, setAlgoSlug] = useState("all");
   const [apiKey, setApiKey] = useState("sk-free-tier");
   const [prompt, setPrompt] = useState(LLM_PROMPTS[0]);
@@ -301,8 +433,6 @@ export default function ObservatoryView() {
   const [inputReqPerSec, setInputReqPerSec] = useState(6);
   const [pattern, setPattern] = useState("bursty");
   const [speed, setSpeed] = useState(1);
-  const [running, setRunning] = useState(false);
-
   // Live telemetry & animation state
   const [generated, setGenerated] = useState(0);
   const [accepted, setAccepted] = useState(0);
@@ -328,8 +458,6 @@ export default function ObservatoryView() {
   const isAll = algoSlug === "all";
   const activeAlgo = ALGORITHMS.find((a) => a.slug === algoSlug) || ALGORITHMS[0];
   const accent = ACCENT_STYLES[activeAlgo.accent];
-  const windowMs = windowSeconds * 1000;
-
   const hasActiveVisuals =
     running ||
     particles.length > 0 ||
@@ -441,11 +569,16 @@ export default function ObservatoryView() {
     async (count = 8) => {
       const baseTs = Math.round(simBaseRef.current + simElapsedRef.current);
       for (let i = 0; i < count; i++) {
-        fireOneRequest(baseTs + i * 15).catch(() => {});
+        try {
+          await fireOneRequest(baseTs + i * 15);
+        } catch {
+          reportFailure();
+          break;
+        }
         await new Promise((r) => setTimeout(r, 45));
       }
     },
-    [fireOneRequest],
+    [fireOneRequest, reportFailure],
   );
 
   useEffect(() => {
@@ -466,8 +599,6 @@ export default function ObservatoryView() {
           }
         } else if (pattern === "window-edge") {
           const curSim = simBaseRef.current + simElapsedRef.current;
-          const seam = Math.ceil(curSim / windowMs) * windowMs;
-          simElapsedRef.current = seam + 220 - simBaseRef.current;
           const sim = await runParallelSimulation({
             apiKey,
             mode: "boundary-seam",
@@ -476,6 +607,7 @@ export default function ObservatoryView() {
             refillRatePerSec: ratePerSec,
             startTimestampMs: curSim,
           });
+          simElapsedRef.current = sim.latest.timestampMs - simBaseRef.current;
           for (const req of sim.requests) {
             const p = req.parallel?.[activeAlgo.key];
             if (!p) continue;
@@ -521,7 +653,7 @@ export default function ObservatoryView() {
           await fireOneRequest();
         }
       } catch {
-        // ignore transient network errors
+        reportFailure();
       } finally {
         inFlightRef.current = false;
       }
@@ -534,7 +666,7 @@ export default function ObservatoryView() {
     inputReqPerSec,
     speed,
     fireOneRequest,
-    windowMs,
+    reportFailure,
     apiKey,
     limit,
     windowSeconds,
@@ -545,7 +677,8 @@ export default function ObservatoryView() {
   const handleReset = useCallback(
     async (targetKey = apiKey) => {
       setRunning(false);
-      await resetGateway(targetKey).catch(() => {});
+      setFailure("");
+      await resetGateway(targetKey).catch(reportFailure);
       const now = Date.now();
       simBaseRef.current = now;
       simElapsedRef.current = 0;
@@ -563,7 +696,7 @@ export default function ObservatoryView() {
       setPerAlgoStats(freshPerAlgoStats());
       setLatestHttp(null);
     },
-    [apiKey],
+    [apiKey, reportFailure],
   );
 
   function handleSelectTier(t) {
@@ -586,6 +719,7 @@ export default function ObservatoryView() {
 
   return (
     <div className="space-y-4">
+      {failure && <p role="alert" className="text-sm text-rose-600 dark:text-rose-300">{failure}</p>}
       {/* ALGORITHM + SUBSCRIPTION API KEY BAR */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/70 p-2">
         <div className="flex flex-wrap items-center gap-1" role="tablist">
@@ -964,7 +1098,7 @@ export default function ObservatoryView() {
           <div>
             <h3 className="text-base font-bold text-zinc-900 dark:text-zinc-100">Traffic console</h3>
             <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-              Send LLM inference prompts or run traffic patterns.
+              Send an agent prompt or simulate a burst of completion requests.
             </p>
           </div>
 
@@ -989,7 +1123,7 @@ export default function ObservatoryView() {
 
             <button
               type="button"
-              onClick={() => fireOneRequest()}
+              onClick={() => fireOneRequest().catch(reportFailure)}
               className="inline-flex items-center justify-center gap-2 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-4 py-2.5 text-xs font-semibold text-zinc-800 dark:text-zinc-200 transition hover:bg-zinc-100 dark:hover:bg-zinc-800"
             >
               <Send size={13} />
