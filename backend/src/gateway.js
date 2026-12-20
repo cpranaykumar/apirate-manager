@@ -78,9 +78,9 @@ function resolveApiKey(req) {
   if (!rawKey) {
     return API_KEY_TIERS['sk-free-tier'];
   }
-  const tierInfo = API_KEY_TIERS[rawKey];
+  const tierInfo = Object.hasOwn(API_KEY_TIERS, rawKey) && API_KEY_TIERS[rawKey];
   if (!tierInfo) {
-    const err = new Error(`Invalid API key "${rawKey}". Expected sk-free-tier, sk-pro-tier, or sk-ent-tier.`);
+    const err = new Error('Invalid API key. Expected sk-free-tier, sk-pro-tier, or sk-ent-tier.');
     err.statusCode = 401;
     throw err;
   }
@@ -90,7 +90,7 @@ function resolveApiKey(req) {
 function resolveAlgorithm(raw) {
   if (!raw) return { slug: 'sliding-counter', key: 'slidingWindow' };
   const normalized = String(raw).trim().toLowerCase();
-  const key = V1_ALGORITHM_MAP[normalized];
+  const key = Object.hasOwn(V1_ALGORITHM_MAP, normalized) && V1_ALGORITHM_MAP[normalized];
   if (!key) {
     const err = new Error(
       `Unsupported algorithm "${raw}". Use fixed-window, sliding-counter, sliding-log, or token-bucket.`,
@@ -122,8 +122,8 @@ function resolveConfig(req, tierInfo) {
     err.statusCode = 400;
     throw err;
   }
-  if (!Number.isFinite(windowSeconds) || windowSeconds <= 0 || windowSeconds > 3600) {
-    const err = new Error('windowSeconds must be a positive number <= 3600.');
+  if (!Number.isFinite(windowSeconds) || windowSeconds < 0.001 || windowSeconds > 3600) {
+    const err = new Error('windowSeconds must be between 0.001 and 3600.');
     err.statusCode = 400;
     throw err;
   }
@@ -167,6 +167,22 @@ function evaluateParallel(limiters, clientKey, timestampMs, config) {
 
 export function createV1Router({ limiters = v1Limiters } = {}) {
   const router = express.Router();
+  // Each agent replay has its own virtual clock and quota. Bound retained state.
+  const runs = new Map();
+  function agentRun(id, tier) {
+    if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/i.test(id)) {
+      throw new Error('Invalid agent run ID.');
+    }
+    const key = tier.apiKey + ':' + id;
+    const now = Date.now();
+    const run = runs.get(key);
+    runs.delete(key);
+    if (runs.size >= 256) runs.delete(runs.keys().next().value);
+    const state = run && run.expires > now ? run : { limiters: createV1Limiters() };
+    state.expires = now + 120000;
+    runs.set(key, state);
+    return state.limiters;
+  }
 
   router.get('/tiers', (_req, res) => {
     res.json({ ok: true, tiers: Object.values(API_KEY_TIERS) });
@@ -179,13 +195,15 @@ export function createV1Router({ limiters = v1Limiters } = {}) {
       const { slug, key: algoKey } = resolveAlgorithm(
         req.headers['x-algorithm'] ?? req.body?.algorithm,
       );
-      const config = resolveConfig(req, tierInfo);
+      const replay = req.body?.agentRunId !== undefined;
+      const config = resolveConfig(replay ? {} : req, tierInfo);
+      const activeLimiters = replay ? agentRun(req.body.agentRunId, tierInfo) : limiters;
 
       const simHeader = req.headers['x-sim-timestamp-ms'] ?? req.body?.timestampMs;
       const parsedSim = simHeader !== undefined ? Number(simHeader) : NaN;
       const timestampMs = Number.isFinite(parsedSim) && parsedSim >= 0 ? parsedSim : Date.now();
 
-      const parallel = evaluateParallel(limiters, tierInfo.apiKey, timestampMs, config);
+      const parallel = evaluateParallel(activeLimiters, tierInfo.apiKey, timestampMs, config);
       const primary = parallel[algoKey];
 
       const resetSeconds = computeResetSeconds(
@@ -279,18 +297,25 @@ export function createV1Router({ limiters = v1Limiters } = {}) {
       const tierInfo = resolveApiKey(req);
       const config = resolveConfig(req, tierInfo);
       const mode = body.mode || 'batch';
+      const simulationLimiters = body.isolated === true ? createV1Limiters() : limiters;
 
       let timestamps = [];
       if (Array.isArray(body.timestamps) && body.timestamps.length > 0) {
-        timestamps = body.timestamps.map(Number);
+        if (body.timestamps.length > 200 || !body.timestamps.every(Number.isSafeInteger)) {
+          throw new Error('Provide at most 200 integer millisecond timestamps.');
+        }
+        timestamps = body.timestamps;
       } else if (mode === 'boundary-seam') {
+        if (config.limit > 100 || config.windowMs < 1000) {
+          throw new Error('Boundary runs require a limit up to 100 and a window of at least one second.');
+        }
         if (body.resetBefore !== false) {
-          for (const l of Object.values(limiters)) l.reset(tierInfo.apiKey);
+          for (const l of Object.values(simulationLimiters)) l.reset(tierInfo.apiKey);
         }
         const baseNow = Number.isFinite(Number(body.startTimestampMs))
           ? Number(body.startTimestampMs)
           : Date.now();
-        const seam = Math.ceil(baseNow / config.windowMs) * config.windowMs;
+        const seam = Math.ceil((baseNow + 400) / config.windowMs) * config.windowMs;
         const n = config.limit;
         const preSpacing = Math.max(1, Math.floor(350 / Math.max(1, n)));
         const postSpacing = Math.max(1, Math.floor(350 / Math.max(1, n)));
@@ -301,7 +326,10 @@ export function createV1Router({ limiters = v1Limiters } = {}) {
           timestamps.push(seam + 20 + i * postSpacing);
         }
       } else {
-        const count = Math.min(200, Math.max(1, Number(body.count ?? 1)));
+        const count = Number(body.count ?? 1);
+        if (!Number.isInteger(count) || count < 1 || count > 200) {
+          throw new Error('count must be an integer between 1 and 200.');
+        }
         const start = Number.isFinite(Number(body.startTimestampMs))
           ? Number(body.startTimestampMs)
           : Date.now();
@@ -320,7 +348,7 @@ export function createV1Router({ limiters = v1Limiters } = {}) {
 
       for (let i = 0; i < timestamps.length; i++) {
         const ts = timestamps[i];
-        const parallel = evaluateParallel(limiters, tierInfo.apiKey, ts, config);
+        const parallel = evaluateParallel(simulationLimiters, tierInfo.apiKey, ts, config);
         for (const algo of Object.keys(allowedTs)) {
           if (parallel[algo].allowed) allowedTs[algo].push(ts);
         }
